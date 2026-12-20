@@ -1,2 +1,6 @@
 numpy==2.5.5
 mlx_qwen3_asr==0.4.4
+ariadne==1.1.1
+starlette==1.11.2
+uvicorn==0.58.0
+websockets==17.4

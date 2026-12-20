@@ -1,14 +1,37 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
 import subprocess
 import tempfile
+import threading
+import time
+from typing import TYPE_CHECKING, Callable, Iterator
 import wave
 import numpy as np
-from mlx_qwen3_asr import Session  # pip install mlx-qwen3-asr
+
+if TYPE_CHECKING:
+    from mlx_qwen3_asr import Session  # pip install mlx-qwen3-asr
 
 SAMPLE_RATE = 16000
 BYTES_PER_SAMPLE = 2  # int16 / s16le
 
 
-def hls_pcm_chunks(hls_url: str, step_ms: int = 200):
+@dataclass(frozen=True)
+class TranscriptionChunk:
+    index: int
+    text: str
+    language: str | None
+    timestamp: str
+    duration_sec: float
+
+
+def hls_pcm_chunks(
+    hls_url: str,
+    step_ms: int = 200,
+    stop_event: threading.Event | None = None,
+    on_process: Callable[[subprocess.Popen | None], None] | None = None,
+) -> Iterator[bytes]:
     """Demux/decode an HLS (.m3u8) stream via ffmpeg into 16kHz mono s16le PCM chunks."""
     clean_url = hls_url.replace("%22", "")
     chunk_bytes = int(SAMPLE_RATE * (step_ms / 1000.0)) * BYTES_PER_SAMPLE
@@ -31,21 +54,37 @@ def hls_pcm_chunks(hls_url: str, step_ms: int = 200):
         stderr=subprocess.PIPE,
         bufsize=chunk_bytes * 4,
     )
+    if on_process is not None:
+        on_process(proc)
 
     try:
         assert proc.stdout is not None
         while True:
+            if stop_event is not None and stop_event.is_set():
+                break
             data = proc.stdout.read(chunk_bytes)
             if not data:
                 break
             yield data
     finally:
+        was_stopped = stop_event is not None and stop_event.is_set()
+        if proc.poll() is None:
+            proc.terminate()
         if proc.stdout:
             proc.stdout.close()
         stderr_out = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
-        rc = proc.wait()
-        if rc not in (0, -15, 255) and stderr_out.strip():
-            print(f"\n[ffmpeg warning/error rc={rc}]: {stderr_out.strip()}")
+        try:
+            rc = proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            rc = proc.wait()
+        if on_process is not None:
+            on_process(None)
+        if not was_stopped and rc not in (0, -15, 255):
+            detail = stderr_out.strip()
+            print(f"\n[ffmpeg warning/error rc={rc}]: {detail}")
+            if detail:
+                raise RuntimeError(f"ffmpeg exited with code {rc}: {detail}")
 
 
 def pcm_bytes_to_16k_mono_float32(pcm_bytes: bytes) -> np.ndarray:
@@ -62,6 +101,64 @@ def _write_wav_temp(samples_f32: np.ndarray, path: str) -> None:
         wf.writeframes(pcm_i16.tobytes())
 
 
+def iter_transcribe_hls_stream(
+    hls_url: str,
+    model_id: str = "Qwen/Qwen3-ASR-0.6B",
+    chunk_size_sec: float = 4.0,
+    overlap_sec: float = 0.5,
+    step_ms: int = 200,
+    language: str | None = "English",
+    *,
+    session: Session | None = None,
+    stop_event: threading.Event | None = None,
+    on_process: Callable[[subprocess.Popen | None], None] | None = None,
+    on_ready: Callable[[], None] | None = None,
+) -> Iterator[TranscriptionChunk]:
+    """Yield live transcription chunks from an HLS stream."""
+    if session is None:
+        from mlx_qwen3_asr import Session  # lazy import so Metal loads only when transcribing
+
+        asr_session = Session(model=model_id)  # keeps weights loaded in MLX memory
+    else:
+        asr_session = session
+    if on_ready is not None:
+        on_ready()
+
+    target_len = int(SAMPLE_RATE * chunk_size_sec)
+    overlap_len = int(SAMPLE_RATE * overlap_sec)
+    buffer = np.empty(0, dtype=np.float32)
+    chunk_index = 0
+
+    with tempfile.NamedTemporaryFile(suffix=".wav") as tmp_wav:
+        for raw_pcm in hls_pcm_chunks(
+            hls_url,
+            step_ms=step_ms,
+            stop_event=stop_event,
+            on_process=on_process,
+        ):
+            if stop_event is not None and stop_event.is_set():
+                break
+            wav_16k = pcm_bytes_to_16k_mono_float32(raw_pcm)
+            buffer = np.concatenate([buffer, wav_16k])
+
+            if len(buffer) >= target_len:
+                started = time.perf_counter()
+                _write_wav_temp(buffer, tmp_wav.name)
+                result = asr_session.transcribe(tmp_wav.name, language=language)
+                elapsed = time.perf_counter() - started
+                text = (result.text or "").strip()
+                if text:
+                    chunk_index += 1
+                    yield TranscriptionChunk(
+                        index=chunk_index,
+                        text=text,
+                        language=result.language or language,
+                        timestamp=datetime.now(timezone.utc).isoformat(),
+                        duration_sec=round(elapsed, 3),
+                    )
+                buffer = buffer[-overlap_len:] if overlap_len > 0 else np.empty(0, dtype=np.float32)
+
+
 def transcribe_hls_stream(
     hls_url: str,
     model_id: str = "Qwen/Qwen3-ASR-0.6B",
@@ -70,27 +167,19 @@ def transcribe_hls_stream(
     step_ms: int = 200,
     language: str | None = "English",
 ) -> str:
-    session = Session(model=model_id)  # keeps weights loaded in MLX memory
-
-    target_len = int(SAMPLE_RATE * chunk_size_sec)
-    overlap_len = int(SAMPLE_RATE * overlap_sec)
-    buffer = np.empty(0, dtype=np.float32)
     transcript_parts: list[str] = []
 
     try:
-        with tempfile.NamedTemporaryFile(suffix=".wav") as tmp_wav:
-            for raw_pcm in hls_pcm_chunks(hls_url, step_ms=step_ms):
-                wav_16k = pcm_bytes_to_16k_mono_float32(raw_pcm)
-                buffer = np.concatenate([buffer, wav_16k])
-
-                if len(buffer) >= target_len:
-                    _write_wav_temp(buffer, tmp_wav.name)
-                    result = session.transcribe(tmp_wav.name, language=language)
-                    text = (result.text or "").strip()
-                    if text:
-                        transcript_parts.append(text)
-                        print(f"\r[chunk] ({result.language or language or 'auto'}) {text}", flush=True)
-                    buffer = buffer[-overlap_len:] if overlap_len > 0 else np.empty(0, dtype=np.float32)
+        for chunk in iter_transcribe_hls_stream(
+            hls_url=hls_url,
+            model_id=model_id,
+            chunk_size_sec=chunk_size_sec,
+            overlap_sec=overlap_sec,
+            step_ms=step_ms,
+            language=language,
+        ):
+            transcript_parts.append(chunk.text)
+            print(f"\r[chunk] ({chunk.language or 'auto'}) {chunk.text}", flush=True)
     except KeyboardInterrupt:
         print("\n[stopped by user]")
 
