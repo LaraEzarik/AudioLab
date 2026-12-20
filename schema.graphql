@@ -1,0 +1,53 @@
+enum SessionStatus {
+  IDLE
+  LOADING_MODEL
+  STREAMING
+  STOPPING
+  STOPPED
+  ERROR
+}
+
+type TranscriptionChunk {
+  index: Int!
+  text: String!
+  language: String
+  timestamp: String!
+  durationSec: Float!
+}
+
+type TranscriptionSession {
+  isRunning: Boolean!
+  status: SessionStatus!
+  hlsUrl: String
+  modelId: String!
+  language: String
+  chunkSizeSec: Float!
+  overlapSec: Float!
+  stepMs: Int!
+  error: String
+  chunks: [TranscriptionChunk!]!
+  fullText: String!
+}
+
+type Query {
+  session: TranscriptionSession!
+  chunks: [TranscriptionChunk!]!
+}
+
+type Mutation {
+  startTranscription(
+    hlsUrl: String!
+    modelId: String = "Qwen/Qwen3-ASR-0.6B"
+    chunkSizeSec: Float = 4.0
+    overlapSec: Float = 0.5
+    stepMs: Int = 200
+    language: String = "English"
+  ): TranscriptionSession!
+  stopTranscription: TranscriptionSession!
+  clearChunks: TranscriptionSession!
+}
+
+type Subscription {
+  chunkAdded: TranscriptionChunk!
+  sessionUpdated: TranscriptionSession!
+}
