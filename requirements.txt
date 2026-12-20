@@ -1,0 +1,2 @@
+numpy==2.5.5
+mlx_qwen3_asr==0.4.4
