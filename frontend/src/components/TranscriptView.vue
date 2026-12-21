@@ -75,9 +75,9 @@ function downloadTxt() {
 
 <style scoped>
 .transcript-view {
-  padding: 1.15rem 1.25rem 1.4rem;
-  min-height: 360px;
-  max-height: 62vh;
+  flex: 1;
+  padding: 1.1rem 1.25rem 1.4rem;
+  min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;

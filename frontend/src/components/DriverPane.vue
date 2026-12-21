@@ -1,15 +1,13 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import type { DriverStream } from '../types/transcription'
-import ChunkList from './ChunkList.vue'
-import TranscriptView from './TranscriptView.vue'
 
 const props = defineProps<{
   driver: DriverStream
-  teamName: string
   teamColor: string
   isBusy: boolean
   isPending: boolean
+  isSelected: boolean
 }>()
 
 const emit = defineEmits<{
@@ -17,11 +15,8 @@ const emit = defineEmits<{
   stop: [streamId: string]
   clear: [streamId: string]
   editTeam: []
+  select: [streamId: string]
 }>()
-
-const activeTab = ref<'chunks' | 'transcript'>('chunks')
-const filterQuery = ref('')
-const autoScroll = ref(true)
 
 const hasUrl = computed(() => Boolean(props.driver.hlsUrl?.trim()))
 
@@ -56,17 +51,6 @@ const statusClass = computed(() => {
   }
 })
 
-const filteredChunks = computed(() => {
-  const q = filterQuery.value.trim().toLowerCase()
-  if (!q) return props.driver.chunks
-  return props.driver.chunks.filter(
-    (chunk) =>
-      chunk.text.toLowerCase().includes(q) ||
-      (chunk.language?.toLowerCase().includes(q) ?? false) ||
-      String(chunk.index).includes(q),
-  )
-})
-
 const configSummary = computed(() => {
   const cfg = props.driver.effectiveConfig
   const lang = cfg.language || 'Auto'
@@ -75,9 +59,14 @@ const configSummary = computed(() => {
 </script>
 
 <template>
-  <article class="driver-pane">
-    <header class="pane-header">
-      <div class="identity">
+  <article class="driver-row" :class="{ selected: isSelected }">
+    <div class="row-main">
+      <button
+        type="button"
+        class="identity-btn"
+        :title="isSelected ? 'Click to show all streams' : `Filter global feed to ${driver.name}`"
+        @click="emit('select', driver.id)"
+      >
         <span
           class="car-badge"
           :style="{
@@ -88,9 +77,9 @@ const configSummary = computed(() => {
         >
           {{ driver.carNumber ? `#${driver.carNumber}` : `D${driver.slot}` }}
         </span>
-        <div class="name-wrap">
-          <div class="name-row">
-            <h3 class="driver-name">{{ driver.name }}</h3>
+        <span class="name-wrap">
+          <span class="name-row">
+            <span class="driver-name">{{ driver.name }}</span>
             <span
               v-if="driver.hasOverrides"
               class="override-chip"
@@ -98,14 +87,16 @@ const configSummary = computed(() => {
             >
               Custom
             </span>
-          </div>
-          <span class="url-line" :title="driver.hlsUrl || 'No HLS URL configured'">
-            {{ driver.hlsUrl || 'No stream URL set — click Edit to configure' }}
           </span>
-        </div>
-      </div>
+          <span class="meta-line" :title="driver.hlsUrl || 'No HLS URL configured'">
+            <span class="chunk-count">{{ driver.chunks.length }} chunks</span>
+            <span class="sep">&middot;</span>
+            <span class="url-text">{{ driver.hlsUrl || 'No stream URL' }}</span>
+          </span>
+        </span>
+      </button>
 
-      <div class="pane-actions">
+      <div class="row-actions">
         <span class="badge" :class="statusClass">
           <span
             class="dot"
@@ -113,6 +104,15 @@ const configSummary = computed(() => {
           ></span>
           {{ statusLabel }}
         </span>
+
+        <button
+          v-if="!hasUrl"
+          type="button"
+          class="mini-btn"
+          @click="emit('editTeam')"
+        >
+          Set URL
+        </button>
 
         <button
           v-if="!isBusy"
@@ -133,8 +133,18 @@ const configSummary = computed(() => {
         >
           Stop
         </button>
+
+        <button
+          type="button"
+          class="mini-btn danger-hover"
+          :disabled="driver.chunks.length === 0 || isPending"
+          :title="`Clear ${driver.name} transcript chunks`"
+          @click="emit('clear', driver.id)"
+        >
+          Clear
+        </button>
       </div>
-    </header>
+    </div>
 
     <div v-if="driver.status === 'LOADING_MODEL'" class="banner info-banner">
       <span class="spinner" aria-hidden="true"></span>
@@ -144,130 +154,64 @@ const configSummary = computed(() => {
     <div v-if="driver.error" class="banner error-banner" role="alert">
       <strong>Error:</strong> {{ driver.error }}
     </div>
-
-    <div class="pane-toolbar">
-      <div class="tabs" role="tablist" :aria-label="`${driver.name} transcript view`">
-        <button
-          type="button"
-          role="tab"
-          :aria-selected="activeTab === 'chunks'"
-          class="tab"
-          :class="{ active: activeTab === 'chunks' }"
-          @click="activeTab = 'chunks'"
-        >
-          Chunks
-          <span class="tab-count">{{ driver.chunks.length }}</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          :aria-selected="activeTab === 'transcript'"
-          class="tab"
-          :class="{ active: activeTab === 'transcript' }"
-          @click="activeTab = 'transcript'"
-        >
-          Transcript
-        </button>
-      </div>
-
-      <div class="toolbar-right">
-        <input
-          v-if="activeTab === 'chunks'"
-          v-model="filterQuery"
-          type="search"
-          class="filter-input"
-          placeholder="Filter…"
-          :aria-label="`Filter ${driver.name} chunks`"
-        />
-        <label v-if="activeTab === 'chunks'" class="toggle" title="Auto-scroll on new chunks">
-          <input v-model="autoScroll" type="checkbox" />
-          <span>Auto</span>
-        </label>
-        <button
-          v-if="!hasUrl"
-          type="button"
-          class="mini-btn"
-          @click="emit('editTeam')"
-        >
-          Set URL
-        </button>
-        <button
-          type="button"
-          class="mini-btn danger-hover"
-          :disabled="driver.chunks.length === 0 || isPending"
-          @click="emit('clear', driver.id)"
-        >
-          Clear
-        </button>
-      </div>
-    </div>
-
-    <ChunkList
-      v-if="activeTab === 'chunks'"
-      :chunks="filteredChunks"
-      :status="driver.status"
-      :auto-scroll="autoScroll"
-      :filter-query="filterQuery"
-      compact
-      :empty-hint="hasUrl ? 'Click Start above to begin transcribing this driver stream.' : 'Click Set URL (or Edit team) to configure an HLS stream URL.'"
-    />
-    <TranscriptView
-      v-else
-      :full-text="driver.fullText"
-      compact
-      :download-prefix="`${teamName}-${driver.name}`"
-    />
-
-    <footer class="pane-footer" :title="configSummary">
-      <span class="meta-chip">{{ driver.effectiveConfig.language || 'Auto-detect' }}</span>
-      <span class="meta-chip">{{ driver.effectiveConfig.chunkSizeSec }}s / {{ driver.effectiveConfig.overlapSec }}s</span>
-      <span class="meta-chip model-chip">{{ driver.effectiveConfig.modelId }}</span>
-    </footer>
   </article>
 </template>
 
 <style scoped>
-.driver-pane {
+.driver-row {
   display: flex;
   flex-direction: column;
   background: rgba(11, 14, 20, 0.72);
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   overflow: hidden;
   min-width: 0;
+  transition: border-color 0.15s ease, background 0.15s ease;
 }
 
-.pane-header {
+.driver-row.selected {
+  border-color: var(--accent);
+  background: rgba(56, 189, 248, 0.08);
+}
+
+.row-main {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.65rem;
-  padding: 0.78rem 0.9rem;
-  background: rgba(20, 24, 33, 0.75);
-  border-bottom: 1px solid var(--border);
+  gap: 0.45rem;
+  padding: 0.52rem 0.62rem;
 }
 
-.identity {
+.identity-btn {
   display: flex;
   align-items: center;
-  gap: 0.65rem;
+  gap: 0.52rem;
   min-width: 0;
-  flex: 1;
+  flex: 1 1 160px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  text-align: left;
+  color: inherit;
+}
+
+.identity-btn:hover .driver-name {
+  color: var(--accent);
 }
 
 .car-badge {
   flex-shrink: 0;
-  min-width: 38px;
-  height: 34px;
-  padding: 0 0.45rem;
-  border-radius: 8px;
+  min-width: 34px;
+  height: 30px;
+  padding: 0 0.36rem;
+  border-radius: 7px;
   border: 1px solid var(--border-strong);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   font-family: var(--font-mono);
-  font-size: 0.76rem;
+  font-size: 0.71rem;
   font-weight: 700;
 }
 
@@ -275,69 +219,87 @@ const configSummary = computed(() => {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.14rem;
+  gap: 0.12rem;
 }
 
 .name-row {
   display: flex;
   align-items: center;
-  gap: 0.42rem;
+  gap: 0.36rem;
   min-width: 0;
 }
 
 .driver-name {
-  margin: 0;
-  font-size: 0.93rem;
+  font-size: 0.84rem;
   font-weight: 650;
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  transition: color 0.15s ease;
 }
 
 .override-chip {
   flex-shrink: 0;
-  font-size: 0.62rem;
+  font-size: 0.58rem;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  padding: 0.08rem 0.36rem;
+  padding: 0.06rem 0.32rem;
   border-radius: 999px;
   background: var(--accent-soft);
   color: var(--accent);
   border: 1px solid rgba(56, 189, 248, 0.28);
 }
 
-.url-line {
+.meta-line {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
   font-family: var(--font-mono);
-  font-size: 0.69rem;
+  font-size: 0.65rem;
   color: var(--text-muted);
+  min-width: 0;
+}
+
+.chunk-count {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+
+.sep {
+  color: var(--border-strong);
+  flex-shrink: 0;
+}
+
+.url-text {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.pane-actions {
+.row-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.45rem;
+  gap: 0.32rem;
   flex-shrink: 0;
 }
 
 .badge {
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
-  padding: 0.24rem 0.56rem;
+  gap: 0.3rem;
+  padding: 0.18rem 0.46rem;
   border-radius: 999px;
-  font-size: 0.69rem;
+  font-size: 0.65rem;
   font-weight: 600;
   border: 1px solid transparent;
 }
 
 .dot {
-  width: 6px;
-  height: 6px;
+  width: 5.5px;
+  height: 5.5px;
   border-radius: 50%;
   background: currentColor;
 }
@@ -376,10 +338,10 @@ const configSummary = computed(() => {
 }
 
 .btn {
-  height: 29px;
-  padding: 0 0.7rem;
-  border-radius: 7px;
-  font-size: 0.75rem;
+  height: 25px;
+  padding: 0 0.56rem;
+  border-radius: 6px;
+  font-size: 0.69rem;
   font-weight: 600;
   border: 1px solid transparent;
 }
@@ -403,138 +365,14 @@ const configSummary = computed(() => {
   background: rgba(244, 63, 94, 0.24);
 }
 
-.banner {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.48rem 0.85rem;
-  font-size: 0.76rem;
-  line-height: 1.35;
-  border-bottom: 1px solid var(--border);
-}
-
-.info-banner {
-  background: var(--warn-soft);
-  color: #fcd34d;
-}
-
-.info-banner code {
-  font-family: var(--font-mono);
-  font-size: 0.72rem;
-}
-
-.error-banner {
-  background: var(--danger-soft);
-  color: #fda4af;
-}
-
-.spinner {
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  border: 2px solid rgba(252, 211, 77, 0.3);
-  border-top-color: #fcd34d;
-  animation: spin 0.75s linear infinite;
-  flex-shrink: 0;
-}
-
-@keyframes spin {
-  to { transform: rotate(360deg); }
-}
-
-.pane-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.45rem;
-  padding: 0.5rem 0.8rem;
-  border-bottom: 1px solid var(--border);
-  background: rgba(17, 21, 29, 0.65);
-}
-
-.tabs {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.2rem;
-  padding: 0.18rem;
-  border-radius: 7px;
-  background: var(--bg-input);
-  border: 1px solid var(--border);
-}
-
-.tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.34rem;
-  padding: 0.26rem 0.56rem;
-  border-radius: 5px;
-  border: none;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 0.73rem;
-  font-weight: 550;
-}
-
-.tab.active {
-  background: var(--bg-hover);
-  color: var(--text);
-}
-
-.tab-count {
-  font-family: var(--font-mono);
-  font-size: 0.65rem;
-  padding: 0.04rem 0.32rem;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.toolbar-right {
-  display: flex;
-  align-items: center;
-  gap: 0.42rem;
-}
-
-.filter-input {
-  height: 27px;
-  width: 112px;
-  padding: 0 0.5rem;
-  border-radius: 6px;
-  border: 1px solid var(--border);
-  background: var(--bg-input);
-  color: var(--text);
-  font-size: 0.73rem;
-  outline: none;
-}
-
-.filter-input:focus {
-  border-color: var(--accent);
-}
-
-.toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.26rem;
-  font-size: 0.72rem;
-  color: var(--text-secondary);
-  cursor: pointer;
-  user-select: none;
-}
-
-.toggle input {
-  accent-color: var(--accent);
-  margin: 0;
-}
-
 .mini-btn {
-  height: 27px;
-  padding: 0 0.55rem;
+  height: 25px;
+  padding: 0 0.46rem;
   border-radius: 6px;
   border: 1px solid var(--border);
   background: var(--bg-panel);
   color: var(--text-secondary);
-  font-size: 0.72rem;
+  font-size: 0.68rem;
   font-weight: 550;
 }
 
@@ -550,30 +388,43 @@ const configSummary = computed(() => {
   background: var(--danger-soft);
 }
 
-.pane-footer {
+.banner {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 0.4rem;
-  padding: 0.42rem 0.8rem;
+  gap: 0.45rem;
+  padding: 0.38rem 0.62rem;
+  font-size: 0.71rem;
+  line-height: 1.35;
   border-top: 1px solid var(--border);
-  background: rgba(17, 21, 29, 0.5);
+  word-break: break-word;
 }
 
-.meta-chip {
+.info-banner {
+  background: var(--warn-soft);
+  color: #fcd34d;
+}
+
+.info-banner code {
   font-family: var(--font-mono);
-  font-size: 0.65rem;
-  color: var(--text-muted);
-  padding: 0.08rem 0.38rem;
-  border-radius: 5px;
-  background: rgba(255, 255, 255, 0.03);
-  border: 1px solid var(--border);
+  font-size: 0.67rem;
 }
 
-.model-chip {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 190px;
+.error-banner {
+  background: var(--danger-soft);
+  color: #fda4af;
+}
+
+.spinner {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 2px solid rgba(252, 211, 77, 0.3);
+  border-top-color: #fcd34d;
+  animation: spin 0.75s linear infinite;
+  flex-shrink: 0;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
 }
 </style>

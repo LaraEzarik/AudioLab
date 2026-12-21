@@ -36,6 +36,16 @@ export interface TranscriptionChunk {
   durationSec: number
 }
 
+export interface GlobalTranscriptionChunk extends TranscriptionChunk {
+  teamName: string
+  teamColor: string
+  driverName: string
+  carNumber: string | null
+  driverSlot: number
+  driverStatus: SessionStatus
+  isDriverBusy: boolean
+}
+
 export interface DriverStream {
   id: string
   teamId: string

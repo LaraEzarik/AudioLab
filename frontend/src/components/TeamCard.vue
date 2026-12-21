@@ -7,6 +7,8 @@ const props = defineProps<{
   team: Team
   pendingTeam: boolean
   pendingDrivers: Set<string>
+  selectedTeamId: string | null
+  selectedStreamId: string | null
   isDriverBusy: (driver: DriverStream) => boolean
 }>()
 
@@ -19,6 +21,8 @@ const emit = defineEmits<{
   startDriver: [streamId: string]
   stopDriver: [streamId: string]
   clearDriver: [streamId: string]
+  selectTeam: [teamId: string]
+  selectDriver: [streamId: string]
 }>()
 
 const sortedDrivers = computed(() =>
@@ -38,19 +42,32 @@ const startableCount = computed(() =>
 const totalChunks = computed(() =>
   props.team.drivers.reduce((sum, driver) => sum + driver.chunks.length, 0),
 )
+
+const isTeamSelected = computed(
+  () => props.selectedTeamId === props.team.id && !props.selectedStreamId,
+)
 </script>
 
 <template>
-  <section class="team-card" :style="{ '--team-color': team.color }">
+  <section
+    class="team-card"
+    :class="{ selected: isTeamSelected }"
+    :style="{ '--team-color': team.color }"
+  >
     <header class="team-header">
-      <div class="team-title-wrap">
+      <button
+        type="button"
+        class="team-title-btn"
+        :title="isTeamSelected ? 'Click to show all streams' : `Filter global feed to ${team.name}`"
+        @click="emit('selectTeam', team.id)"
+      >
         <span class="color-bar" aria-hidden="true"></span>
-        <h2 class="team-name">{{ team.name }}</h2>
+        <span class="team-name">{{ team.name }}</span>
         <span class="team-pill" :class="{ live: busyCount > 0 }">
           {{ busyCount }}/2 live
         </span>
-        <span class="team-meta">{{ totalChunks }} chunks</span>
-      </div>
+        <span class="team-meta">{{ totalChunks }}</span>
+      </button>
 
       <div class="team-controls">
         <button
@@ -60,7 +77,7 @@ const totalChunks = computed(() =>
           title="Start both driver streams that have URLs configured"
           @click="emit('startTeam', team.id)"
         >
-          Start both
+          Start
         </button>
         <button
           type="button"
@@ -69,12 +86,13 @@ const totalChunks = computed(() =>
           title="Stop both driver streams"
           @click="emit('stopTeam', team.id)"
         >
-          Stop both
+          Stop
         </button>
         <button
           type="button"
           class="btn btn-ghost"
           :disabled="pendingTeam || totalChunks === 0"
+          title="Clear chunks for both drivers in this team"
           @click="emit('clearTeam', team.id)"
         >
           Clear
@@ -99,19 +117,20 @@ const totalChunks = computed(() =>
       </div>
     </header>
 
-    <div class="drivers-grid">
+    <div class="drivers-stack">
       <DriverPane
         v-for="driver in sortedDrivers"
         :key="driver.id"
         :driver="driver"
-        :team-name="team.name"
         :team-color="team.color"
         :is-busy="isDriverBusy(driver)"
         :is-pending="pendingTeam || pendingDrivers.has(driver.id)"
+        :is-selected="selectedStreamId === driver.id"
         @start="emit('startDriver', $event)"
         @stop="emit('stopDriver', $event)"
         @clear="emit('clearDriver', $event)"
         @edit-team="emit('editTeam', team)"
+        @select="emit('selectDriver', $event)"
       />
     </div>
   </section>
@@ -121,49 +140,69 @@ const totalChunks = computed(() =>
 .team-card {
   display: flex;
   flex-direction: column;
-  gap: 0.9rem;
-  padding: 1rem 1.05rem 1.1rem;
+  gap: 0.55rem;
+  padding: 0.72rem 0.78rem 0.78rem;
   background: var(--bg-elevated);
   border: 1px solid var(--border);
-  border-top: 3px solid var(--team-color, var(--accent));
-  border-radius: var(--radius-lg);
+  border-left: 3px solid var(--team-color, var(--accent));
+  border-radius: var(--radius-md);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.team-card.selected {
+  border-color: var(--accent);
+  border-left-color: var(--team-color, var(--accent));
+  background: rgba(56, 189, 248, 0.05);
 }
 
 .team-header {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.8rem;
+  flex-direction: column;
+  gap: 0.45rem;
 }
 
-.team-title-wrap {
+.team-title-btn {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 0.65rem;
+  gap: 0.48rem;
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  min-width: 0;
+}
+
+.team-title-btn:hover .team-name {
+  color: var(--accent);
 }
 
 .color-bar {
-  width: 10px;
-  height: 10px;
+  width: 8.5px;
+  height: 8.5px;
   border-radius: 50%;
+  flex-shrink: 0;
   background: var(--team-color, var(--accent));
-  box-shadow: 0 0 10px color-mix(in srgb, var(--team-color, var(--accent)) 55%, transparent);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--team-color, var(--accent)) 55%, transparent);
 }
 
 .team-name {
-  margin: 0;
-  font-size: 1.08rem;
+  font-size: 0.92rem;
   font-weight: 700;
   letter-spacing: -0.015em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: color 0.15s ease;
 }
 
 .team-pill {
+  flex-shrink: 0;
   font-family: var(--font-mono);
-  font-size: 0.7rem;
+  font-size: 0.64rem;
   font-weight: 600;
-  padding: 0.16rem 0.5rem;
+  padding: 0.1rem 0.42rem;
   border-radius: 999px;
   background: rgba(154, 165, 182, 0.1);
   color: var(--text-secondary);
@@ -177,8 +216,10 @@ const totalChunks = computed(() =>
 }
 
 .team-meta {
+  margin-left: auto;
+  flex-shrink: 0;
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: 0.66rem;
   color: var(--text-muted);
 }
 
@@ -186,14 +227,14 @@ const totalChunks = computed(() =>
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.42rem;
+  gap: 0.3rem;
 }
 
 .btn {
-  height: 31px;
-  padding: 0 0.72rem;
-  border-radius: 7px;
-  font-size: 0.75rem;
+  height: 25px;
+  padding: 0 0.52rem;
+  border-radius: 6px;
+  font-size: 0.68rem;
   font-weight: 600;
   border: 1px solid transparent;
   white-space: nowrap;
@@ -232,6 +273,7 @@ const totalChunks = computed(() =>
 }
 
 .btn-icon-danger {
+  margin-left: auto;
   background: transparent;
   color: var(--text-muted);
   border-color: var(--border);
@@ -243,15 +285,9 @@ const totalChunks = computed(() =>
   background: var(--danger-soft);
 }
 
-.drivers-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.9rem;
-}
-
-@media (max-width: 860px) {
-  .drivers-grid {
-    grid-template-columns: 1fr;
-  }
+.drivers-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.42rem;
 }
 </style>

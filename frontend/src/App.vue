@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import GlobalSettingsModal from './components/GlobalSettingsModal.vue'
+import GlobalTranscriptPanel from './components/GlobalTranscriptPanel.vue'
 import StatusHeader from './components/StatusHeader.vue'
 import TeamCard from './components/TeamCard.vue'
 import TeamFormModal from './components/TeamFormModal.vue'
@@ -25,10 +26,12 @@ const {
   teamCount,
   streamCount,
   activeStreamCount,
+  loadingStreamCount,
   startableStreamCount,
   totalChunkCount,
   totalWordCount,
   avgInferenceSec,
+  allChunks,
   isDriverBusy,
   updateSettings,
   createTeam,
@@ -42,31 +45,57 @@ const {
   stopAll,
   clearDriverChunks,
   clearTeamChunks,
+  clearAllChunks,
   clearActionError,
 } = useTeams()
 
 const showSettingsModal = ref(false)
 const showTeamModal = ref(false)
 const editingTeam = ref<Team | null>(null)
-const teamSearch = ref('')
 const liveOnly = ref(false)
+const selectedTeamId = ref<string | null>(null)
+const selectedStreamId = ref<string | null>(null)
 
 const filteredTeams = computed(() => {
-  const q = teamSearch.value.trim().toLowerCase()
-  return teams.value.filter((team) => {
-    if (liveOnly.value && !team.drivers.some((driver) => isDriverBusy(driver))) {
-      return false
-    }
-    if (!q) return true
-    if (team.name.toLowerCase().includes(q)) return true
-    return team.drivers.some(
-      (driver) =>
-        driver.name.toLowerCase().includes(q) ||
-        (driver.carNumber?.toLowerCase().includes(q) ?? false) ||
-        driver.fullText.toLowerCase().includes(q),
-    )
-  })
+  if (!liveOnly.value) return teams.value
+  return teams.value.filter((team) => team.drivers.some((driver) => isDriverBusy(driver)))
 })
+
+watch(teams, (nextTeams) => {
+  if (selectedTeamId.value && !nextTeams.some((team) => team.id === selectedTeamId.value)) {
+    selectedTeamId.value = null
+  }
+  if (
+    selectedStreamId.value &&
+    !nextTeams.some((team) => team.drivers.some((driver) => driver.id === selectedStreamId.value))
+  ) {
+    selectedStreamId.value = null
+  }
+})
+
+function handleSelectTeam(teamId: string | null) {
+  if (!teamId) {
+    selectedTeamId.value = null
+    selectedStreamId.value = null
+    return
+  }
+  if (selectedTeamId.value === teamId && !selectedStreamId.value) {
+    selectedTeamId.value = null
+    return
+  }
+  selectedTeamId.value = teamId
+  selectedStreamId.value = null
+}
+
+function handleSelectStream(streamId: string | null) {
+  if (!streamId || selectedStreamId.value === streamId) {
+    selectedStreamId.value = null
+    selectedTeamId.value = null
+    return
+  }
+  selectedTeamId.value = null
+  selectedStreamId.value = streamId
+}
 
 function openAddTeam() {
   editingTeam.value = null
@@ -107,6 +136,14 @@ async function handleDeleteTeam(team: Team) {
 function handleClearTeam(teamId: string) {
   void clearTeamChunks(teamId)
 }
+
+async function handleClearAll() {
+  const confirmed = window.confirm(
+    'Clear all transcript chunks across every team and driver stream?',
+  )
+  if (!confirmed) return
+  await clearAllChunks()
+}
 </script>
 
 <template>
@@ -133,25 +170,6 @@ function handleClearTeam(teamId: string) {
       <button type="button" class="dismiss-btn" @click="clearActionError">Dismiss</button>
     </div>
 
-    <section v-if="teams.length > 0" class="workspace-bar">
-      <input
-        v-model="teamSearch"
-        type="search"
-        class="search-input"
-        placeholder="Search teams, drivers, or transcripts…"
-        aria-label="Search teams, drivers, or transcripts"
-      />
-      <label class="toggle">
-        <input v-model="liveOnly" type="checkbox" />
-        <span>Live teams only</span>
-      </label>
-      <span class="defaults-hint">
-        Defaults: <code>{{ settings.modelId }}</code> &middot;
-        {{ settings.language || 'Auto-detect' }} &middot;
-        {{ settings.chunkSizeSec }}s / {{ settings.overlapSec }}s
-      </span>
-    </section>
-
     <section v-if="!hasLoadedInitial" class="empty-card">
       <p>Loading workspace…</p>
     </section>
@@ -170,26 +188,70 @@ function handleClearTeam(teamId: string) {
       </button>
     </section>
 
-    <section v-else-if="filteredTeams.length === 0" class="empty-card compact">
-      <p>No teams match your current filter.</p>
-    </section>
+    <section v-else class="workspace-layout">
+      <aside class="streams-sidebar" aria-label="Teams and driver streams">
+        <header class="sidebar-header">
+          <div class="sidebar-title-row">
+            <h2 class="sidebar-title">Streams</h2>
+            <button
+              v-if="selectedTeamId || selectedStreamId"
+              type="button"
+              class="reset-filter-btn"
+              @click="handleSelectTeam(null)"
+            >
+              Show all
+            </button>
+            <label class="toggle">
+              <input v-model="liveOnly" type="checkbox" />
+              <span>Live only</span>
+            </label>
+          </div>
+          <p class="defaults-hint">
+            Defaults: <code>{{ settings.modelId }}</code> &middot;
+            {{ settings.language || 'Auto-detect' }} &middot;
+            {{ settings.chunkSizeSec }}s / {{ settings.overlapSec }}s
+          </p>
+        </header>
 
-    <section v-else class="teams-grid">
-      <TeamCard
-        v-for="team in filteredTeams"
-        :key="team.id"
-        :team="team"
-        :pending-team="pendingTeams.has(team.id)"
-        :pending-drivers="pendingDrivers"
-        :is-driver-busy="isDriverBusy"
-        @edit-team="openEditTeam"
-        @delete-team="handleDeleteTeam"
-        @start-team="startTeam"
-        @stop-team="stopTeam"
-        @clear-team="handleClearTeam"
-        @start-driver="startDriver"
-        @stop-driver="stopDriver"
-        @clear-driver="clearDriverChunks"
+        <div v-if="filteredTeams.length === 0" class="sidebar-empty">
+          No live teams right now.
+        </div>
+
+        <div v-else class="teams-list">
+          <TeamCard
+            v-for="team in filteredTeams"
+            :key="team.id"
+            :team="team"
+            :pending-team="pendingTeams.has(team.id)"
+            :pending-drivers="pendingDrivers"
+            :selected-team-id="selectedTeamId"
+            :selected-stream-id="selectedStreamId"
+            :is-driver-busy="isDriverBusy"
+            @edit-team="openEditTeam"
+            @delete-team="handleDeleteTeam"
+            @start-team="startTeam"
+            @stop-team="stopTeam"
+            @clear-team="handleClearTeam"
+            @start-driver="startDriver"
+            @stop-driver="stopDriver"
+            @clear-driver="clearDriverChunks"
+            @select-team="handleSelectTeam"
+            @select-driver="handleSelectStream"
+          />
+        </div>
+      </aside>
+
+      <GlobalTranscriptPanel
+        :teams="teams"
+        :chunks="allChunks"
+        :active-stream-count="activeStreamCount"
+        :loading-stream-count="loadingStreamCount"
+        :selected-team-id="selectedTeamId"
+        :selected-stream-id="selectedStreamId"
+        :pending-global="pendingGlobal"
+        @select-team="handleSelectTeam"
+        @select-stream="handleSelectStream"
+        @clear-all="handleClearAll"
       />
     </section>
 
@@ -215,9 +277,9 @@ function handleClearTeam(teamId: string) {
 
 <style scoped>
 .shell {
-  max-width: 1520px;
+  max-width: 1600px;
   margin: 0 auto;
-  padding: 1.25rem 1.25rem 2.75rem;
+  padding: 1.25rem 1.25rem 2rem;
   display: flex;
   flex-direction: column;
   gap: 1rem;
@@ -246,39 +308,61 @@ function handleClearTeam(teamId: string) {
   font-weight: 550;
 }
 
-.workspace-bar {
+.workspace-layout {
+  display: grid;
+  grid-template-columns: 380px minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+.streams-sidebar {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.85rem;
-  padding: 0.65rem 1rem;
-  background: rgba(20, 24, 33, 0.65);
+  flex-direction: column;
+  gap: 0.75rem;
+  max-height: calc(100vh - 150px);
+  overflow-y: auto;
+  padding-right: 0.15rem;
+}
+
+.sidebar-header {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.75rem 0.9rem;
+  background: rgba(20, 24, 33, 0.78);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
 }
 
-.search-input {
-  height: 34px;
-  flex: 1 1 240px;
-  max-width: 360px;
-  padding: 0 0.75rem;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: var(--bg-input);
-  color: var(--text);
-  font-size: 0.82rem;
-  outline: none;
+.sidebar-title-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
 }
 
-.search-input:focus {
-  border-color: var(--accent);
+.sidebar-title {
+  margin: 0;
+  font-size: 0.88rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.reset-filter-btn {
+  padding: 0.14rem 0.48rem;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 0.68rem;
+  font-weight: 600;
 }
 
 .toggle {
+  margin-left: auto;
   display: inline-flex;
   align-items: center;
-  gap: 0.42rem;
-  font-size: 0.8rem;
+  gap: 0.36rem;
+  font-size: 0.74rem;
   color: var(--text-secondary);
   cursor: pointer;
   user-select: none;
@@ -286,21 +370,39 @@ function handleClearTeam(teamId: string) {
 
 .toggle input {
   accent-color: var(--accent);
+  margin: 0;
 }
 
 .defaults-hint {
-  margin-left: auto;
-  font-size: 0.76rem;
+  margin: 0;
+  font-size: 0.71rem;
   color: var(--text-muted);
+  line-height: 1.4;
 }
 
 .defaults-hint code {
   font-family: var(--font-mono);
-  font-size: 0.73rem;
+  font-size: 0.68rem;
   color: var(--text-secondary);
   background: rgba(255, 255, 255, 0.04);
-  padding: 0.08rem 0.32rem;
-  border-radius: 5px;
+  padding: 0.06rem 0.28rem;
+  border-radius: 4px;
+}
+
+.sidebar-empty {
+  padding: 1.25rem 1rem;
+  text-align: center;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  background: var(--bg-elevated);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-md);
+}
+
+.teams-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.72rem;
 }
 
 .empty-card {
@@ -316,10 +418,6 @@ function handleClearTeam(teamId: string) {
   border: 1px dashed var(--border-strong);
   border-radius: var(--radius-lg);
   color: var(--text-secondary);
-}
-
-.empty-card.compact {
-  min-height: 180px;
 }
 
 .empty-card h2 {
@@ -372,23 +470,20 @@ function handleClearTeam(teamId: string) {
   background: #67d0ff;
 }
 
-.teams-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(660px, 1fr));
-  gap: 1.15rem;
+@media (max-width: 1024px) {
+  .workspace-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .streams-sidebar {
+    max-height: 360px;
+    padding-right: 0;
+  }
 }
 
 @media (max-width: 720px) {
   .shell {
     padding: 0.85rem 0.75rem 1.75rem;
-  }
-
-  .teams-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .defaults-hint {
-    margin-left: 0;
   }
 }
 </style>

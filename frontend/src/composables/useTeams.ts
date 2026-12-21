@@ -28,6 +28,7 @@ import type {
   DriverUpdateInput,
   GlobalSettings,
   GlobalSettingsInput,
+  GlobalTranscriptionChunk,
   StreamStatusEvent,
   Team,
   TranscriptionChunk,
@@ -98,6 +99,46 @@ export function useTeams() {
           const trimmed = driver.fullText.trim()
           return dSum + (trimmed ? trimmed.split(/\s+/).length : 0)
         }, 0),
+      0,
+    ),
+  )
+
+  const allChunks = computed<GlobalTranscriptionChunk[]>(() => {
+    const items: GlobalTranscriptionChunk[] = []
+    for (const team of teams.value) {
+      for (const driver of team.drivers) {
+        const busy = isDriverBusy(driver)
+        for (const chunk of driver.chunks) {
+          items.push({
+            ...chunk,
+            teamName: team.name,
+            teamColor: team.color,
+            driverName: driver.name,
+            carNumber: driver.carNumber,
+            driverSlot: driver.slot,
+            driverStatus: driver.status,
+            isDriverBusy: busy,
+          })
+        }
+      }
+    }
+    return items.sort((a, b) => {
+      const ta = Date.parse(a.timestamp)
+      const tb = Date.parse(b.timestamp)
+      if (!Number.isNaN(ta) && !Number.isNaN(tb) && ta !== tb) {
+        return ta - tb
+      }
+      const cmp = a.timestamp.localeCompare(b.timestamp)
+      if (cmp !== 0) return cmp
+      if (a.index !== b.index) return a.index - b.index
+      return a.id.localeCompare(b.id)
+    })
+  })
+
+  const loadingStreamCount = computed(() =>
+    teams.value.reduce(
+      (sum, team) =>
+        sum + team.drivers.filter((driver) => driver.status === 'LOADING_MODEL').length,
       0,
     ),
   )
@@ -491,6 +532,37 @@ export function useTeams() {
     }
   }
 
+  async function clearAllChunks() {
+    const teamIds = teams.value
+      .filter((team) => team.drivers.some((driver) => driver.chunks.length > 0))
+      .map((team) => team.id)
+    if (teamIds.length === 0) return
+    pendingGlobal.value = true
+    actionError.value = null
+    try {
+      const results = await Promise.allSettled(
+        teamIds.map((id) =>
+          graphqlRequest<{ clearTeamChunks: Team }>(CLEAR_TEAM_CHUNKS_MUTATION, { id }),
+        ),
+      )
+      const errors: string[] = []
+      for (const result of results) {
+        if (result.status === 'fulfilled') {
+          replaceTeam(result.value.clearTeamChunks)
+        } else {
+          errors.push(
+            result.reason instanceof Error ? result.reason.message : String(result.reason),
+          )
+        }
+      }
+      if (errors.length > 0) {
+        actionError.value = errors.join('; ')
+      }
+    } finally {
+      pendingGlobal.value = false
+    }
+  }
+
   function clearActionError() {
     actionError.value = null
   }
@@ -521,10 +593,12 @@ export function useTeams() {
     teamCount,
     streamCount,
     activeStreamCount,
+    loadingStreamCount,
     startableStreamCount,
     totalChunkCount,
     totalWordCount,
     avgInferenceSec,
+    allChunks,
     isDriverBusy,
     updateSettings,
     createTeam,
@@ -539,6 +613,7 @@ export function useTeams() {
     stopAll,
     clearDriverChunks,
     clearTeamChunks,
+    clearAllChunks,
     clearActionError,
     refreshWorkspace: fetchWorkspace,
   }
