@@ -7,7 +7,27 @@ enum SessionStatus {
   ERROR
 }
 
+type GlobalSettings {
+  modelId: String!
+  language: String
+  chunkSizeSec: Float!
+  overlapSec: Float!
+  stepMs: Int!
+  updatedAt: String!
+}
+
+type EffectiveStreamConfig {
+  modelId: String!
+  language: String
+  chunkSizeSec: Float!
+  overlapSec: Float!
+  stepMs: Int!
+}
+
 type TranscriptionChunk {
+  id: ID!
+  streamId: ID!
+  teamId: ID!
   index: Int!
   text: String!
   language: String
@@ -15,39 +35,122 @@ type TranscriptionChunk {
   durationSec: Float!
 }
 
-type TranscriptionSession {
+type DriverStream {
+  id: ID!
+  teamId: ID!
+  slot: Int!
+  name: String!
+  carNumber: String
+  hlsUrl: String
+  modelId: String
+  language: String
+  chunkSizeSec: Float
+  overlapSec: Float
+  stepMs: Int
+  hasOverrides: Boolean!
+  effectiveConfig: EffectiveStreamConfig!
   isRunning: Boolean!
   status: SessionStatus!
-  hlsUrl: String
-  modelId: String!
-  language: String
-  chunkSizeSec: Float!
-  overlapSec: Float!
-  stepMs: Int!
   error: String
   chunks: [TranscriptionChunk!]!
   fullText: String!
 }
 
+type Team {
+  id: ID!
+  name: String!
+  color: String!
+  sortOrder: Int!
+  createdAt: String!
+  drivers: [DriverStream!]!
+  activeCount: Int!
+  chunkCount: Int!
+}
+
+type StreamStatusEvent {
+  streamId: ID!
+  teamId: ID!
+  isRunning: Boolean!
+  status: SessionStatus!
+  error: String
+  activeStreamCount: Int!
+  inferenceQueueDepth: Int!
+}
+
+input GlobalSettingsInput {
+  modelId: String
+  language: String
+  chunkSizeSec: Float
+  overlapSec: Float
+  stepMs: Int
+}
+
+input DriverConfigInput {
+  name: String!
+  carNumber: String
+  hlsUrl: String
+  modelId: String
+  language: String
+  chunkSizeSec: Float
+  overlapSec: Float
+  stepMs: Int
+}
+
+input DriverUpdateInput {
+  name: String
+  carNumber: String
+  hlsUrl: String
+  modelId: String
+  language: String
+  chunkSizeSec: Float
+  overlapSec: Float
+  stepMs: Int
+  clearOverrides: Boolean
+}
+
+input CreateTeamInput {
+  name: String!
+  color: String
+  driver1: DriverConfigInput!
+  driver2: DriverConfigInput!
+}
+
+input UpdateTeamInput {
+  name: String
+  color: String
+  driver1: DriverUpdateInput
+  driver2: DriverUpdateInput
+}
+
 type Query {
-  session: TranscriptionSession!
-  chunks: [TranscriptionChunk!]!
+  teams: [Team!]!
+  team(id: ID!): Team
+  driverStream(id: ID!): DriverStream
+  settings: GlobalSettings!
+  inferenceQueueDepth: Int!
 }
 
 type Mutation {
-  startTranscription(
-    hlsUrl: String!
-    modelId: String = "Qwen/Qwen3-ASR-0.6B"
-    chunkSizeSec: Float = 4.0
-    overlapSec: Float = 0.5
-    stepMs: Int = 200
-    language: String = "English"
-  ): TranscriptionSession!
-  stopTranscription: TranscriptionSession!
-  clearChunks: TranscriptionSession!
+  updateSettings(input: GlobalSettingsInput!): GlobalSettings!
+  createTeam(input: CreateTeamInput!): Team!
+  updateTeam(id: ID!, input: UpdateTeamInput!): Team!
+  deleteTeam(id: ID!): Boolean!
+  updateDriverStream(id: ID!, input: DriverUpdateInput!): DriverStream!
+
+  startDriverStream(id: ID!): DriverStream!
+  stopDriverStream(id: ID!): DriverStream!
+  startTeam(id: ID!): Team!
+  stopTeam(id: ID!): Team!
+  startAll: [Team!]!
+  stopAll: [Team!]!
+
+  clearDriverChunks(id: ID!): DriverStream!
+  clearTeamChunks(id: ID!): Team!
 }
 
 type Subscription {
-  chunkAdded: TranscriptionChunk!
-  sessionUpdated: TranscriptionSession!
+  chunkAdded(teamId: ID, streamId: ID): TranscriptionChunk!
+  streamStatusUpdated(teamId: ID, streamId: ID): StreamStatusEvent!
+  teamsChanged: [Team!]!
+  settingsUpdated: GlobalSettings!
 }

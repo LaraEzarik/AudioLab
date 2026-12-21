@@ -224,3 +224,8 @@ __marimo__/
 
 # Node / frontend
 node_modules/
+
+# SQLite runtime files
+*.db
+*.db-wal
+*.db-shm

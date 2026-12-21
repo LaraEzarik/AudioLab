@@ -1,11 +1,28 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 
-const props = defineProps<{
-  fullText: string
-}>()
+const props = withDefaults(
+  defineProps<{
+    fullText: string
+    compact?: boolean
+    downloadPrefix?: string
+  }>(),
+  {
+    compact: false,
+    downloadPrefix: 'audiolab-transcript',
+  },
+)
 
 const copied = ref(false)
+
+function sanitizePrefix(raw: string): string {
+  return (
+    raw
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'audiolab-transcript'
+  )
+}
 
 async function copyAll() {
   if (!props.fullText.trim()) return
@@ -25,8 +42,9 @@ function downloadTxt() {
   const blob = new Blob([props.fullText + '\n'], { type: 'text/plain;charset=utf-8' })
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
   link.href = url
-  link.download = `audiolab-transcript-${new Date().toISOString().replace(/[:.]/g, '-')}.txt`
+  link.download = `${sanitizePrefix(props.downloadPrefix)}-${stamp}.txt`
   document.body.appendChild(link)
   link.click()
   document.body.removeChild(link)
@@ -35,14 +53,14 @@ function downloadTxt() {
 </script>
 
 <template>
-  <div class="transcript-view">
+  <div class="transcript-view" :class="{ compact }">
     <div v-if="!fullText.trim()" class="empty">
       Full transcript will assemble here automatically as chunks arrive.
     </div>
     <template v-else>
       <div class="transcript-actions">
         <button type="button" class="action-btn" @click="copyAll">
-          {{ copied ? 'Copied!' : 'Copy full transcript' }}
+          {{ copied ? 'Copied!' : 'Copy all' }}
         </button>
         <button type="button" class="action-btn" @click="downloadTxt">
           Download .txt
@@ -63,19 +81,25 @@ function downloadTxt() {
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 1rem;
+  gap: 0.75rem;
+}
+
+.transcript-view.compact {
+  padding: 0.75rem 0.85rem 0.9rem;
+  min-height: 220px;
+  max-height: 360px;
 }
 
 .transcript-actions {
   display: flex;
   align-items: center;
-  gap: 0.6rem;
+  gap: 0.5rem;
 }
 
 .action-btn {
-  padding: 0.42rem 0.85rem;
+  padding: 0.34rem 0.72rem;
   border-radius: var(--radius-sm);
-  font-size: 0.8rem;
+  font-size: 0.75rem;
   font-weight: 550;
   color: var(--text-secondary);
   background: var(--bg-panel);
@@ -90,12 +114,12 @@ function downloadTxt() {
 }
 
 .transcript-body {
-  padding: 1.25rem 1.35rem;
-  border-radius: var(--radius-md);
+  padding: 0.9rem 1rem;
+  border-radius: var(--radius-sm);
   background: var(--bg-panel);
   border: 1px solid var(--border);
-  font-size: 1.03rem;
-  line-height: 1.8;
+  font-size: 0.93rem;
+  line-height: 1.65;
   color: var(--text);
   white-space: pre-wrap;
   word-break: break-word;
@@ -103,12 +127,13 @@ function downloadTxt() {
 
 .empty {
   flex: 1;
-  min-height: 280px;
+  min-height: 185px;
   display: flex;
   align-items: center;
   justify-content: center;
   color: var(--text-muted);
-  font-size: 0.9rem;
+  font-size: 0.82rem;
   text-align: center;
+  padding: 1rem;
 }
 </style>

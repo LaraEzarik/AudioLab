@@ -1,213 +1,267 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import ChunkList from './components/ChunkList.vue'
+import GlobalSettingsModal from './components/GlobalSettingsModal.vue'
 import StatusHeader from './components/StatusHeader.vue'
-import StreamControls from './components/StreamControls.vue'
-import TranscriptView from './components/TranscriptView.vue'
-import { useTranscription } from './composables/useTranscription'
+import TeamCard from './components/TeamCard.vue'
+import TeamFormModal from './components/TeamFormModal.vue'
+import { useTeams } from './composables/useTeams'
+import type {
+  CreateTeamInput,
+  GlobalSettingsInput,
+  Team,
+  UpdateTeamInput,
+} from './types/transcription'
 
 const {
-  session,
-  chunks,
-  fullText,
-  chunkCount,
-  wordCount,
-  avgInferenceSec,
+  teams,
+  settings,
+  inferenceQueueDepth,
   connectionState,
   actionError,
-  isSubmitting,
-  isBusy,
-  startTranscription,
-  stopTranscription,
-  clearChunks,
-} = useTranscription()
+  hasLoadedInitial,
+  pendingDrivers,
+  pendingTeams,
+  pendingGlobal,
+  teamCount,
+  streamCount,
+  activeStreamCount,
+  startableStreamCount,
+  totalChunkCount,
+  totalWordCount,
+  avgInferenceSec,
+  isDriverBusy,
+  updateSettings,
+  createTeam,
+  updateTeam,
+  deleteTeam,
+  startDriver,
+  stopDriver,
+  startTeam,
+  stopTeam,
+  startAll,
+  stopAll,
+  clearDriverChunks,
+  clearTeamChunks,
+  clearActionError,
+} = useTeams()
 
-const activeTab = ref<'chunks' | 'transcript'>('chunks')
-const filterQuery = ref('')
-const autoScroll = ref(true)
+const showSettingsModal = ref(false)
+const showTeamModal = ref(false)
+const editingTeam = ref<Team | null>(null)
+const teamSearch = ref('')
+const liveOnly = ref(false)
 
-const combinedError = computed(() => actionError.value || session.value.error)
-
-const filteredChunks = computed(() => {
-  const q = filterQuery.value.trim().toLowerCase()
-  if (!q) return chunks.value
-  return chunks.value.filter(
-    (chunk) =>
-      chunk.text.toLowerCase().includes(q) ||
-      (chunk.language?.toLowerCase().includes(q) ?? false) ||
-      String(chunk.index).includes(q),
-  )
+const filteredTeams = computed(() => {
+  const q = teamSearch.value.trim().toLowerCase()
+  return teams.value.filter((team) => {
+    if (liveOnly.value && !team.drivers.some((driver) => isDriverBusy(driver))) {
+      return false
+    }
+    if (!q) return true
+    if (team.name.toLowerCase().includes(q)) return true
+    return team.drivers.some(
+      (driver) =>
+        driver.name.toLowerCase().includes(q) ||
+        (driver.carNumber?.toLowerCase().includes(q) ?? false) ||
+        driver.fullText.toLowerCase().includes(q),
+    )
+  })
 })
+
+function openAddTeam() {
+  editingTeam.value = null
+  showTeamModal.value = true
+}
+
+function openEditTeam(team: Team) {
+  editingTeam.value = team
+  showTeamModal.value = true
+}
+
+async function handleSaveSettings(input: GlobalSettingsInput) {
+  const ok = await updateSettings(input)
+  if (ok) showSettingsModal.value = false
+}
+
+async function handleCreateTeam(input: CreateTeamInput) {
+  const ok = await createTeam(input)
+  if (ok) showTeamModal.value = false
+}
+
+async function handleUpdateTeam(id: string, input: UpdateTeamInput) {
+  const ok = await updateTeam(id, input)
+  if (ok) {
+    showTeamModal.value = false
+    editingTeam.value = null
+  }
+}
+
+async function handleDeleteTeam(team: Team) {
+  const confirmed = window.confirm(
+    `Delete "${team.name}" and both of its driver streams and transcripts?`,
+  )
+  if (!confirmed) return
+  await deleteTeam(team.id)
+}
+
+function handleClearTeam(teamId: string) {
+  void clearTeamChunks(teamId)
+}
 </script>
 
 <template>
   <main class="shell">
     <StatusHeader
-      :status="session.status"
       :connection-state="connectionState"
-      :chunk-count="chunkCount"
-      :word-count="wordCount"
+      :team-count="teamCount"
+      :stream-count="streamCount"
+      :active-stream-count="activeStreamCount"
+      :startable-stream-count="startableStreamCount"
+      :total-chunk-count="totalChunkCount"
+      :total-word-count="totalWordCount"
       :avg-inference-sec="avgInferenceSec"
+      :inference-queue-depth="inferenceQueueDepth"
+      :pending-global="pendingGlobal"
+      @add-team="openAddTeam"
+      @open-settings="showSettingsModal = true"
+      @start-all="startAll"
+      @stop-all="stopAll"
     />
 
-    <StreamControls
-      :session="session"
-      :status="session.status"
-      :is-busy="isBusy"
-      :is-submitting="isSubmitting"
-      :error-message="combinedError"
-      @start="startTranscription"
-      @stop="stopTranscription"
-    />
+    <div v-if="actionError" class="error-banner" role="alert">
+      <span><strong>Error:</strong> {{ actionError }}</span>
+      <button type="button" class="dismiss-btn" @click="clearActionError">Dismiss</button>
+    </div>
 
-    <section class="feed-card">
-      <div class="feed-toolbar">
-        <div class="tabs" role="tablist" aria-label="Transcript view">
-          <button
-            type="button"
-            role="tab"
-            :aria-selected="activeTab === 'chunks'"
-            class="tab"
-            :class="{ active: activeTab === 'chunks' }"
-            @click="activeTab = 'chunks'"
-          >
-            Live Chunks
-            <span class="tab-count">{{ chunkCount }}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            :aria-selected="activeTab === 'transcript'"
-            class="tab"
-            :class="{ active: activeTab === 'transcript' }"
-            @click="activeTab = 'transcript'"
-          >
-            Full Transcript
-          </button>
-        </div>
-
-        <div class="toolbar-right">
-          <input
-            v-if="activeTab === 'chunks'"
-            v-model="filterQuery"
-            type="search"
-            class="filter-input"
-            placeholder="Filter chunks…"
-            aria-label="Filter chunks"
-          />
-
-          <label v-if="activeTab === 'chunks'" class="toggle">
-            <input v-model="autoScroll" type="checkbox" />
-            <span>Auto-scroll</span>
-          </label>
-
-          <button
-            type="button"
-            class="clear-btn"
-            :disabled="chunkCount === 0 || isSubmitting"
-            @click="clearChunks"
-          >
-            Clear
-          </button>
-        </div>
-      </div>
-
-      <ChunkList
-        v-if="activeTab === 'chunks'"
-        :chunks="filteredChunks"
-        :status="session.status"
-        :auto-scroll="autoScroll"
-        :filter-query="filterQuery"
+    <section v-if="teams.length > 0" class="workspace-bar">
+      <input
+        v-model="teamSearch"
+        type="search"
+        class="search-input"
+        placeholder="Search teams, drivers, or transcripts…"
+        aria-label="Search teams, drivers, or transcripts"
       />
-      <TranscriptView v-else :full-text="fullText" />
+      <label class="toggle">
+        <input v-model="liveOnly" type="checkbox" />
+        <span>Live teams only</span>
+      </label>
+      <span class="defaults-hint">
+        Defaults: <code>{{ settings.modelId }}</code> &middot;
+        {{ settings.language || 'Auto-detect' }} &middot;
+        {{ settings.chunkSizeSec }}s / {{ settings.overlapSec }}s
+      </span>
     </section>
+
+    <section v-if="!hasLoadedInitial" class="empty-card">
+      <p>Loading workspace…</p>
+    </section>
+
+    <section v-else-if="teams.length === 0" class="empty-card">
+      <div class="empty-bars" aria-hidden="true">
+        <span></span><span></span><span></span><span></span>
+      </div>
+      <h2>No teams configured yet</h2>
+      <p>
+        Create your first team with two driver HLS streams. Teams, configurations, and transcripts
+        are automatically persisted in SQLite.
+      </p>
+      <button type="button" class="cta-btn" @click="openAddTeam">
+        + Add your first team
+      </button>
+    </section>
+
+    <section v-else-if="filteredTeams.length === 0" class="empty-card compact">
+      <p>No teams match your current filter.</p>
+    </section>
+
+    <section v-else class="teams-grid">
+      <TeamCard
+        v-for="team in filteredTeams"
+        :key="team.id"
+        :team="team"
+        :pending-team="pendingTeams.has(team.id)"
+        :pending-drivers="pendingDrivers"
+        :is-driver-busy="isDriverBusy"
+        @edit-team="openEditTeam"
+        @delete-team="handleDeleteTeam"
+        @start-team="startTeam"
+        @stop-team="stopTeam"
+        @clear-team="handleClearTeam"
+        @start-driver="startDriver"
+        @stop-driver="stopDriver"
+        @clear-driver="clearDriverChunks"
+      />
+    </section>
+
+    <GlobalSettingsModal
+      :open="showSettingsModal"
+      :settings="settings"
+      :saving="pendingGlobal"
+      @close="showSettingsModal = false"
+      @save="handleSaveSettings"
+    />
+
+    <TeamFormModal
+      :open="showTeamModal"
+      :team="editingTeam"
+      :global-settings="settings"
+      :saving="pendingGlobal || (editingTeam ? pendingTeams.has(editingTeam.id) : false)"
+      @close="showTeamModal = false"
+      @create="handleCreateTeam"
+      @update="handleUpdateTeam"
+    />
   </main>
 </template>
 
 <style scoped>
 .shell {
-  max-width: 1080px;
+  max-width: 1520px;
   margin: 0 auto;
-  padding: 1.5rem 1.25rem 2.5rem;
+  padding: 1.25rem 1.25rem 2.75rem;
   display: flex;
   flex-direction: column;
-  gap: 1.1rem;
+  gap: 1rem;
 }
 
-.feed-card {
+.error-banner {
   display: flex;
-  flex-direction: column;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  overflow: hidden;
-}
-
-.feed-toolbar {
-  display: flex;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.85rem;
-  padding: 0.75rem 1.15rem;
-  border-bottom: 1px solid var(--border);
-  background: rgba(17, 21, 29, 0.7);
-}
-
-.tabs {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  padding: 0.25rem;
+  gap: 0.75rem;
+  padding: 0.72rem 1rem;
   border-radius: var(--radius-md);
-  background: var(--bg-input);
-  border: 1px solid var(--border);
+  background: var(--danger-soft);
+  border: 1px solid rgba(244, 63, 94, 0.35);
+  color: #fda4af;
+  font-size: 0.84rem;
 }
 
-.tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.45rem;
-  padding: 0.38rem 0.8rem;
-  border-radius: var(--radius-sm);
-  border: none;
+.dismiss-btn {
+  padding: 0.25rem 0.65rem;
+  border-radius: 6px;
+  border: 1px solid rgba(244, 63, 94, 0.35);
   background: transparent;
-  color: var(--text-secondary);
-  font-size: 0.82rem;
+  color: #fecdd3;
+  font-size: 0.75rem;
   font-weight: 550;
-  transition: background 0.15s ease, color 0.15s ease;
 }
 
-.tab:hover {
-  color: var(--text);
-}
-
-.tab.active {
-  background: var(--bg-hover);
-  color: var(--text);
-  box-shadow: inset 0 0 0 1px var(--border-strong);
-}
-
-.tab-count {
-  font-family: var(--font-mono);
-  font-size: 0.7rem;
-  padding: 0.08rem 0.38rem;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.toolbar-right {
+.workspace-bar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.7rem;
+  gap: 0.85rem;
+  padding: 0.65rem 1rem;
+  background: rgba(20, 24, 33, 0.65);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
 }
 
-.filter-input {
-  height: 32px;
-  width: 190px;
-  padding: 0 0.7rem;
+.search-input {
+  height: 34px;
+  flex: 1 1 240px;
+  max-width: 360px;
+  padding: 0 0.75rem;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--bg-input);
@@ -216,18 +270,14 @@ const filteredChunks = computed(() => {
   outline: none;
 }
 
-.filter-input:focus {
+.search-input:focus {
   border-color: var(--accent);
-}
-
-.filter-input::placeholder {
-  color: var(--text-muted);
 }
 
 .toggle {
   display: inline-flex;
   align-items: center;
-  gap: 0.4rem;
+  gap: 0.42rem;
   font-size: 0.8rem;
   color: var(--text-secondary);
   cursor: pointer;
@@ -238,31 +288,107 @@ const filteredChunks = computed(() => {
   accent-color: var(--accent);
 }
 
-.clear-btn {
-  height: 32px;
-  padding: 0 0.8rem;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: var(--bg-panel);
+.defaults-hint {
+  margin-left: auto;
+  font-size: 0.76rem;
+  color: var(--text-muted);
+}
+
+.defaults-hint code {
+  font-family: var(--font-mono);
+  font-size: 0.73rem;
   color: var(--text-secondary);
-  font-size: 0.8rem;
-  font-weight: 550;
-  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+  background: rgba(255, 255, 255, 0.04);
+  padding: 0.08rem 0.32rem;
+  border-radius: 5px;
 }
 
-.clear-btn:hover:not(:disabled) {
-  color: #fda4af;
-  border-color: rgba(244, 63, 94, 0.35);
-  background: var(--danger-soft);
+.empty-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 0.75rem;
+  min-height: 320px;
+  padding: 2.5rem 1.5rem;
+  background: var(--bg-elevated);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-lg);
+  color: var(--text-secondary);
 }
 
-@media (max-width: 640px) {
+.empty-card.compact {
+  min-height: 180px;
+}
+
+.empty-card h2 {
+  margin: 0;
+  font-size: 1.2rem;
+  font-weight: 650;
+  color: var(--text);
+}
+
+.empty-card p {
+  margin: 0;
+  max-width: 460px;
+  font-size: 0.88rem;
+  line-height: 1.55;
+  color: var(--text-muted);
+}
+
+.empty-bars {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 0.25rem;
+}
+
+.empty-bars span {
+  width: 5px;
+  border-radius: 999px;
+  background: var(--accent);
+  opacity: 0.55;
+}
+
+.empty-bars span:nth-child(1) { height: 14px; }
+.empty-bars span:nth-child(2) { height: 28px; opacity: 0.85; }
+.empty-bars span:nth-child(3) { height: 18px; }
+.empty-bars span:nth-child(4) { height: 24px; opacity: 0.7; }
+
+.cta-btn {
+  margin-top: 0.45rem;
+  height: 40px;
+  padding: 0 1.25rem;
+  border-radius: var(--radius-sm);
+  border: none;
+  background: var(--accent);
+  color: #061018;
+  font-size: 0.86rem;
+  font-weight: 650;
+}
+
+.cta-btn:hover {
+  background: #67d0ff;
+}
+
+.teams-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(660px, 1fr));
+  gap: 1.15rem;
+}
+
+@media (max-width: 720px) {
   .shell {
-    padding: 0.9rem 0.75rem 1.75rem;
+    padding: 0.85rem 0.75rem 1.75rem;
   }
 
-  .filter-input {
-    width: 140px;
+  .teams-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .defaults-hint {
+    margin-left: 0;
   }
 }
 </style>

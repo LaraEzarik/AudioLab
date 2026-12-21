@@ -38,6 +38,7 @@ def hls_pcm_chunks(
 
     cmd = [
         "ffmpeg",
+        "-nostdin",
         "-loglevel", "error",
         "-re",
         "-i", clean_url,
@@ -110,24 +111,28 @@ def iter_transcribe_hls_stream(
     language: str | None = "English",
     *,
     session: Session | None = None,
+    transcribe_fn: Callable[[str, str | None], tuple[str, str | None, float]] | None = None,
+    start_index: int = 0,
     stop_event: threading.Event | None = None,
     on_process: Callable[[subprocess.Popen | None], None] | None = None,
     on_ready: Callable[[], None] | None = None,
 ) -> Iterator[TranscriptionChunk]:
     """Yield live transcription chunks from an HLS stream."""
-    if session is None:
-        from mlx_qwen3_asr import Session  # lazy import so Metal loads only when transcribing
+    asr_session: Session | None = None
+    if transcribe_fn is None:
+        if session is None:
+            from mlx_qwen3_asr import Session  # lazy import so Metal loads only when transcribing
 
-        asr_session = Session(model=model_id)  # keeps weights loaded in MLX memory
-    else:
-        asr_session = session
+            asr_session = Session(model=model_id)  # keeps weights loaded in MLX memory
+        else:
+            asr_session = session
     if on_ready is not None:
         on_ready()
 
     target_len = int(SAMPLE_RATE * chunk_size_sec)
     overlap_len = int(SAMPLE_RATE * overlap_sec)
     buffer = np.empty(0, dtype=np.float32)
-    chunk_index = 0
+    chunk_index = start_index
 
     with tempfile.NamedTemporaryFile(suffix=".wav") as tmp_wav:
         for raw_pcm in hls_pcm_chunks(
@@ -142,17 +147,26 @@ def iter_transcribe_hls_stream(
             buffer = np.concatenate([buffer, wav_16k])
 
             if len(buffer) >= target_len:
-                started = time.perf_counter()
                 _write_wav_temp(buffer, tmp_wav.name)
-                result = asr_session.transcribe(tmp_wav.name, language=language)
-                elapsed = time.perf_counter() - started
-                text = (result.text or "").strip()
+                if transcribe_fn is not None:
+                    raw_text, detected_lang, elapsed = transcribe_fn(tmp_wav.name, language)
+                    text = (raw_text or "").strip()
+                    out_language = detected_lang or language
+                else:
+                    assert asr_session is not None
+                    started = time.perf_counter()
+                    result = asr_session.transcribe(tmp_wav.name, language=language)
+                    elapsed = time.perf_counter() - started
+                    text = (result.text or "").strip()
+                    out_language = result.language or language
+                if stop_event is not None and stop_event.is_set():
+                    break
                 if text:
                     chunk_index += 1
                     yield TranscriptionChunk(
                         index=chunk_index,
                         text=text,
-                        language=result.language or language,
+                        language=out_language,
                         timestamp=datetime.now(timezone.utc).isoformat(),
                         duration_sec=round(elapsed, 3),
                     )
